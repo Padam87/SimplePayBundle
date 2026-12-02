@@ -52,17 +52,7 @@ class SimplePay
             $data['recurring'] = $transaction->getRecurring()->toArray();
         }
 
-        $response = $this->client->request(
-            'POST',
-            $this->configHelper->getStartUrl(),
-            [
-                'json' => $data,
-                'headers' => [
-                    'Signature' => $this->getSignature($merchant['secret'], $data),
-                ],
-                'verify_peer' => false,
-            ]
-        );
+        $response = $this->post($this->configHelper->getStartUrl(), $merchant['secret'], $data);
 
         $this->handleResponse($response, $transaction);
 
@@ -89,17 +79,7 @@ class SimplePay
             $data['browser'] = $transaction->getBrowser()->toArray();
         }
 
-        $response = $this->client->request(
-            'POST',
-            $this->configHelper->getDoUrl(),
-            [
-                'json' => $data,
-                'headers' => [
-                    'Signature' => $this->getSignature($merchant['secret'], $data),
-                ],
-                'verify_peer' => false,
-            ]
-        );
+        $response = $this->post($this->configHelper->getDoUrl(), $merchant['secret'], $data);
 
         $this->handleResponse($response, $transaction);
 
@@ -123,17 +103,7 @@ class SimplePay
         $data['type'] = 'MIT';
         $data['threeDSReqAuthMethod'] = '02';
 
-        $response = $this->client->request(
-            'POST',
-            $this->configHelper->getDoRecurringUrl(),
-            [
-                'json' => $data,
-                'headers' => [
-                    'Signature' => $this->getSignature($merchant['secret'], $data),
-                ],
-                'verify_peer' => false,
-            ]
-        );
+        $response = $this->post($this->configHelper->getDoRecurringUrl(), $merchant['secret'], $data);
 
         $this->handleResponse($response, $transaction);
 
@@ -151,17 +121,7 @@ class SimplePay
             'sdkVersion' => '@Padam87\SimplePayBundle',
         ];
 
-        $response = $this->client->request(
-            'POST',
-            $this->configHelper->getTokenCancelUrl(),
-            [
-                'json' => $data,
-                'headers' => [
-                    'Signature' => $this->getSignature($merchant['secret'], $data),
-                ],
-                'verify_peer' => false,
-            ]
-        );
+        $response = $this->post($this->configHelper->getTokenCancelUrl(), $merchant['secret'], $data);
 
         return $response->toArray();
     }
@@ -177,17 +137,7 @@ class SimplePay
             'sdkVersion' => '@Padam87\SimplePayBundle',
         ];
 
-        $response = $this->client->request(
-            'POST',
-            $this->configHelper->getCardCancelUrl(),
-            [
-                'json' => $data,
-                'headers' => [
-                    'Signature' => $this->getSignature($merchant['secret'], $data),
-                ],
-                'verify_peer' => false,
-            ]
-        );
+        $response = $this->post($this->configHelper->getCardCancelUrl(), $merchant['secret'], $data);
 
         return $response->toArray();
     }
@@ -267,11 +217,12 @@ class SimplePay
             $request = $this->requestStack->getCurrentRequest();
         }
 
-        $data = json_decode(base64_decode((string) $request->query->get('r')), true);
+        $json = base64_decode((string) $request->query->get('r'));
+        $data = json_decode($json, true);
 
         $merchant = $this->configHelper->getMerchantById($data['m']);
 
-        if ($this->getSignature($merchant['secret'], $data) != $request->query->get('s')) {
+        if (!hash_equals($this->getSignature($merchant['secret'], $json), (string) $request->query->get('s'))) {
             throw new InvalidSignatureException();
         }
 
@@ -293,12 +244,13 @@ class SimplePay
             $request = $this->requestStack->getCurrentRequest();
         }
 
-        $signature = $request->headers->get('Signature');
+        $signature = (string) $request->headers->get('Signature');
+        $json = $request->getContent();
         $data = $request->toArray();
 
         $merchant = $this->configHelper->getMerchantById($data['merchant']);
 
-        if ($this->getSignature($merchant['secret'], $data) != $signature) {
+        if (!hash_equals($this->getSignature($merchant['secret'], $json), $signature)) {
             throw new InvalidSignatureException();
         }
 
@@ -318,14 +270,46 @@ class SimplePay
 
         $merchant = $this->configHelper->getMerchantById($data['merchant']);
 
-        $response = new Response(json_encode($data));
-        $response->headers->set('Signature', $this->getSignature($merchant['secret'], $data));
+        $json = json_encode($data);
+
+        $response = new Response($json, 200, ['Content-Type' => 'application/json']);
+        $response->headers->set('Signature', $this->getSignature($merchant['secret'], $json));
 
         return $response;
     }
 
-    public function getSignature($secret, array $data): string
+    /**
+     * The signature is over the exact JSON string sent or received, so pass that string where there is one.
+     * An array is encoded with json_encode()'s defaults.
+     */
+    public function getSignature($secret, array|string $data): string
     {
-        return base64_encode(hash_hmac('sha384', json_encode($data), trim((string) $secret), true));
+        if (is_array($data)) {
+            $data = json_encode($data, \JSON_THROW_ON_ERROR);
+        }
+
+        return base64_encode(hash_hmac('sha384', $data, trim((string) $secret), true));
+    }
+
+    /**
+     * Encodes the data once, and signs and sends that same string. HttpClient's "json" option encodes with other
+     * flags (JSON_HEX_*), which breaks the signature (error 5302) when a value contains & ' " < or >.
+     */
+    private function post(string $url, string $secret, array $data): ResponseInterface
+    {
+        $json = json_encode($data, \JSON_THROW_ON_ERROR);
+
+        return $this->client->request(
+            'POST',
+            $url,
+            [
+                'body' => $json,
+                'headers' => [
+                    'Content-Type' => 'application/json',
+                    'Signature' => $this->getSignature($secret, $json),
+                ],
+                'verify_peer' => false,
+            ]
+        );
     }
 }
